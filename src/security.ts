@@ -16,7 +16,14 @@ const TRUSTED_GOOGLE_REDIRECT_PREFIXES = [
   "https://antigravity.google/oauth/callback",
   "https://gemini.google.com/",
   "https://vertexaisearch.cloud.google.com/",
-  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-",
+  "https://oauth-redirect.googleusercontent.com/r/",
+  "https://oauth-redirect.googleusercontent.com/a/",
+  "https://oauth-redirect-sandbox.googleusercontent.com/r/",
+  "https://oauth-redirect-sandbox.googleusercontent.com/a/",
+  "https://oauth-redirect-test.googleusercontent.com/r/",
+  "https://oauth-redirect-test.googleusercontent.com/a/",
+  "https://oauth-redirect-autopush.googleusercontent.com/r/",
+  "https://oauth-redirect-autopush.googleusercontent.com/a/",
 ];
 
 export function parseCsvList(raw?: string): string[] {

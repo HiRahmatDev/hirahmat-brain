@@ -430,7 +430,13 @@ describe("security guards & Streamable HTTP /mcp", () => {
       true,
     );
     assert.equal(
-      isAllowedRedirectUri("https://oauth-redirect.googleusercontent.com/r/other-app"),
+      isAllowedRedirectUri(
+        "https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-000000000000000000000000",
+      ),
+      true,
+    );
+    assert.equal(
+      isAllowedRedirectUri("https://oauth-redirect.googleusercontent.com/other"),
       false,
     );
     assert.equal(

@@ -51,6 +51,7 @@ function createOAuthProvider(request: Request, env: Env) {
           typeof uri !== "string" ||
           !isAllowedRedirectUri(uri, env.ALLOWED_REDIRECT_URIS)
         ) {
+          console.warn("[hirahmat-brain] DCR rejected redirect_uri:", String(uri));
           return {
             code: "invalid_redirect_uri",
             description: `Redirect URI "${String(uri)}" is not allowed by hirahmat-brain policy.`,
