@@ -509,6 +509,7 @@ describe("security guards & Streamable HTTP /mcp", () => {
     assert.match(toolsText, /memory_list/);
     assert.match(toolsText, /draft_upsert/);
     assert.match(toolsText, /message_send/);
+    assert.match(toolsText, /analytics_summary/);
 
     const callToolReq = new Request("https://brain.hirahmat.dev/mcp", {
       method: "POST",
@@ -675,5 +676,110 @@ describe("security guards & Streamable HTTP /mcp", () => {
       baseEnv.PUBLIC_ORIGIN,
     );
     assert.equal(spoofed.url, "https://hirahmat-brain.workers.dev/mcp");
+  });
+
+  it("exposes read-only analytics_summary MCP tool backed by Studio bearer bridge", async () => {
+    const db = createInMemoryD1();
+    const seenRequests: Array<{ url: string; auth: string | null; redirect?: string }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      seenRequests.push({
+        url,
+        auth: headers.get("Authorization"),
+        redirect: init?.redirect,
+      });
+      return new Response(
+        JSON.stringify({
+          configured: true,
+          driver: "d1",
+          rangeDays: 7,
+          totals: { visitors: 15, pageviews: 22, events: 4, articleReads: 6, viewsPerVisitor: 1.47 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const env = {
+      BRAIN_DB: db,
+      GITHUB_OWNER: "HiRahmatDev",
+      GITHUB_REPO: "hirahmat.dev",
+      GITHUB_BRANCH: "main",
+      ALLOWED_GITHUB_LOGIN: "HiRahmatDev",
+      ALLOWED_GITHUB_ID: "12345678",
+      GITHUB_CONTENT_TOKEN: "test-token",
+      STUDIO_BASE_URL: "https://studio.hirahmat.dev",
+      STUDIO_BRAIN_API_TOKEN: "brain_analytics_token_0123456789abcdef",
+    } as unknown as Env;
+
+    const okReq = new Request("https://brain.hirahmat.dev/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "analytics_summary", arguments: { range_days: 7 } },
+      }),
+    });
+    const okRes = await handleMcpRequest(okReq, env, undefined, mockFetch);
+    assert.equal(okRes.status, 200);
+    const okJson = (await okRes.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const parsedReport = JSON.parse(okJson.result.content[0]?.text ?? "{}") as {
+      rangeDays: number;
+      totals: { pageviews: number; visitors: number };
+    };
+    assert.equal(parsedReport.rangeDays, 7);
+    assert.equal(parsedReport.totals.pageviews, 22);
+    assert.equal(parsedReport.totals.visitors, 15);
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0]?.url, "https://studio.hirahmat.dev/api/studio/analytics?range=7");
+    assert.equal(seenRequests[0]?.auth, "Bearer brain_analytics_token_0123456789abcdef");
+    assert.equal(seenRequests[0]?.redirect, "manual");
+
+    // Invalid range_days -> error result without calling Studio
+    const badRangeReq = new Request("https://brain.hirahmat.dev/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "analytics_summary", arguments: { range_days: 365 } },
+      }),
+    });
+    const badRangeRes = await handleMcpRequest(badRangeReq, env, undefined, mockFetch);
+    assert.equal(badRangeRes.status, 200);
+    const badRangeText = await badRangeRes.text();
+    assert.match(badRangeText, /range_days must be 7, 30, or 90/);
+    assert.equal(seenRequests.length, 1);
+
+    // Unconfigured token -> clean error without calling Studio
+    const uncfgEnv = { ...env, STUDIO_BRAIN_API_TOKEN: "" } as unknown as Env;
+    const uncfgReq = new Request("https://brain.hirahmat.dev/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: { name: "analytics_summary", arguments: {} },
+      }),
+    });
+    const uncfgRes = await handleMcpRequest(uncfgReq, uncfgEnv, undefined, mockFetch);
+    assert.equal(uncfgRes.status, 200);
+    assert.match(await uncfgRes.text(), /not configured/);
+    assert.equal(seenRequests.length, 1);
   });
 });

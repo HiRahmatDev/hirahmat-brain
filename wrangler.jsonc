@@ -15,6 +15,7 @@
     "ALLOWED_GITHUB_LOGIN": "HiRahmatDev",
     "ALLOWED_GITHUB_ID": "12345678",
     "PUBLIC_ORIGIN": "https://brain.hirahmat.dev",
+    "STUDIO_BASE_URL": "https://studio.hirahmat.dev",
     "ENABLE_EMAIL_PING": "true",
     "NOTIFY_EMAIL_FROM": "brain@hirahmat.dev",
     "ALLOWED_ORIGINS": "https://gemini.google.com,https://antigravity.google,https://studio.hirahmat.dev,https://brain.hirahmat.dev",

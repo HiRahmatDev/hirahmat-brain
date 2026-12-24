@@ -12,6 +12,10 @@ import {
 import { getMemory, listMemories, upsertMemory } from "./memories.ts";
 import { ackMessage, listMessages, sendMessage } from "./messages.ts";
 import { isAllowedMcpOrigin, withSecurityHeaders } from "./security.ts";
+import {
+  fetchStudioAnalyticsSummary,
+  getStudioAnalyticsConfig,
+} from "./studio-analytics.ts";
 import type { AuthUserProps, Env } from "./types.ts";
 
 const SourceSchema = z.enum(["gemini", "agy", "manual"]);
@@ -208,6 +212,31 @@ export function createBrainMcpServer(
         return jsonToolResult({ ok: false, found: false, id: args.id }, true);
       }
       return jsonToolResult({ ok: true, message });
+    },
+  );
+
+  // 10. analytics_summary
+  server.tool(
+    "analytics_summary",
+    "Read first-party site analytics summary (visitors, pageviews, top pages, top articles, referrers, countries, devices, conversions) from studio.hirahmat.dev for the last 7, 30, or 90 days.",
+    {
+      range_days: z
+        .number()
+        .int()
+        .optional()
+        .describe("Time window in days: 7, 30, or 90 (defaults to 30)."),
+    },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    async ({ range_days }) => {
+      const result = await fetchStudioAnalyticsSummary(
+        getStudioAnalyticsConfig(env),
+        range_days ?? 30,
+        fetchImpl,
+      );
+      if (!result.ok) {
+        return jsonToolResult(result, true);
+      }
+      return jsonToolResult(result.report);
     },
   );
 

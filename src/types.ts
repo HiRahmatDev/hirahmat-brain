@@ -42,6 +42,8 @@ export interface Env {
   NOTIFY_EMAIL_TO?: string;
   POSTILON_API_KEY?: string;
   POSTILON_BASE_URL?: string;
+  STUDIO_BASE_URL?: string;
+  STUDIO_BRAIN_API_TOKEN?: string;
 }
 
 export interface AuthRequestInfo {
