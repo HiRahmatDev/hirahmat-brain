@@ -1,0 +1,27 @@
+{
+  "name": "hirahmat-brain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "db:migrate:local": "wrangler d1 migrations apply hirahmat-brain --local",
+    "db:seed:local": "wrangler d1 execute hirahmat-brain --local --file=./seed.sql",
+    "db:migrate:remote": "wrangler d1 migrations apply hirahmat-brain --remote",
+    "db:seed:remote": "wrangler d1 execute hirahmat-brain --remote --file=./seed.sql"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.177.0"
+  }
+}

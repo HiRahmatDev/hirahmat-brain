@@ -1,0 +1,583 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it } from "node:test";
+
+import {
+  getDraft,
+  listDrafts,
+  upsertDraft,
+  type GithubDraftsConfig,
+} from "../src/github-drafts.ts";
+import { defaultHandler } from "../src/github-oauth.ts";
+import { handleMcpRequest } from "../src/mcp-server.ts";
+import { getMemory, listMemories, upsertMemory } from "../src/memories.ts";
+import { ackMessage, listMessages, sendMessage } from "../src/messages.ts";
+import {
+  isAllowedGithubUser,
+  isAllowedMcpOrigin,
+  isAllowedRedirectUri,
+} from "../src/security.ts";
+import type { Env } from "../src/types.ts";
+
+/**
+ * Minimal D1Database adapter backed by Node's built-in in-memory SQLite
+ * so all SQL statements, constraints, and optimistic locks execute for real.
+ */
+function createInMemoryD1(): D1Database {
+  const sqlite = new DatabaseSync(":memory:");
+  const migrationSql = readFileSync(
+    path.resolve("migrations/0001_init.sql"),
+    "utf8",
+  );
+  const seedSql = readFileSync(path.resolve("seed.sql"), "utf8");
+  sqlite.exec(migrationSql);
+  sqlite.exec(seedSql);
+
+  function makePrepared(query: string, bound: unknown[] = []): D1PreparedStatement {
+    return {
+      bind(...values: unknown[]) {
+        return makePrepared(query, values);
+      },
+      async first<T = unknown>() {
+        const stmt = sqlite.prepare(query);
+        const row = stmt.get(...(bound as never[]));
+        return (row ?? null) as T;
+      },
+      async all<T = unknown>() {
+        const stmt = sqlite.prepare(query);
+        const rows = stmt.all(...(bound as never[]));
+        return {
+          results: rows as T[],
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: rows.length,
+            rows_written: 0,
+            last_row_id: 0,
+            changed_db: false,
+            changes: 0,
+          },
+        };
+      },
+      async run() {
+        const stmt = sqlite.prepare(query);
+        const info = stmt.run(...(bound as never[]));
+        return {
+          results: [],
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: 0,
+            rows_written: Number(info.changes),
+            last_row_id: Number(info.lastInsertRowid),
+            changed_db: Number(info.changes) > 0,
+            changes: Number(info.changes),
+          },
+        };
+      },
+      async raw() {
+        throw new Error("raw() not implemented in test shim");
+      },
+    } as unknown as D1PreparedStatement;
+  }
+
+  return {
+    prepare(query: string) {
+      return makePrepared(query);
+    },
+    async batch() {
+      throw new Error("batch() not implemented in test shim");
+    },
+    async exec(sql: string) {
+      sqlite.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+    async dump() {
+      return new ArrayBuffer(0);
+    },
+  } as unknown as D1Database;
+}
+
+interface MockGithubFile {
+  path: string;
+  sha: string;
+  content: string;
+}
+
+function createMockGithubBackend(initialFiles: MockGithubFile[] = []): {
+  cfg: GithubDraftsConfig;
+  files: Map<string, MockGithubFile>;
+} {
+  const files = new Map<string, MockGithubFile>();
+  let shaCounter = 100;
+  for (const f of initialFiles) {
+    files.set(f.path, { ...f });
+  }
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const match = parsed.pathname.match(/^\/repos\/[^/]+\/[^/]+\/contents\/(.+)$/);
+    if (!match) {
+      return new Response("Not found", { status: 404 });
+    }
+    const repoPath = decodeURIComponent(match[1]!);
+
+    if (method === "GET" && repoPath === "content/articles") {
+      const entries = Array.from(files.values())
+        .filter((f) => f.path.startsWith("content/articles/"))
+        .map((f) => ({
+          name: f.path.slice("content/articles/".length),
+          path: f.path,
+          sha: f.sha,
+          type: "file",
+        }));
+      return new Response(JSON.stringify(entries), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (method === "GET") {
+      const found = files.get(repoPath);
+      if (!found) return new Response("Not Found", { status: 404 });
+      return new Response(
+        JSON.stringify({
+          path: found.path,
+          sha: found.sha,
+          encoding: "base64",
+          content: Buffer.from(found.content, "utf8").toString("base64"),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (method === "PUT") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as {
+        content: string;
+        sha?: string;
+      };
+      const existing = files.get(repoPath);
+      if (existing && payload.sha !== existing.sha) {
+        return new Response(JSON.stringify({ message: "SHA mismatch" }), {
+          status: 409,
+        });
+      }
+      if (!existing && payload.sha) {
+        return new Response(JSON.stringify({ message: "Unexpected SHA" }), {
+          status: 422,
+        });
+      }
+      const nextSha = `sha-${++shaCounter}`;
+      const decoded = Buffer.from(payload.content, "base64").toString("utf8");
+      files.set(repoPath, { path: repoPath, sha: nextSha, content: decoded });
+      return new Response(
+        JSON.stringify({
+          content: { path: repoPath, sha: nextSha },
+          commit: { sha: `commit-${shaCounter}` },
+        }),
+        { status: existing ? 200 : 201, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    return new Response("Method Not Allowed", { status: 405 });
+  };
+
+  return {
+    files,
+    cfg: {
+      owner: "HiRahmatDev",
+      repo: "hirahmat.dev",
+      branch: "main",
+      token: "test-token",
+      fetchImpl,
+    },
+  };
+}
+
+describe("memories (D1 + optimistic locking)", () => {
+  it("loads seeded writing_style & content_strategy and supports tag filtering", async () => {
+    const db = createInMemoryD1();
+    const all = await listMemories(db);
+    assert.equal(all.length, 2);
+    assert.ok(all.some((m) => m.key === "writing_style"));
+    assert.ok(all.some((m) => m.key === "content_strategy"));
+    assert.equal("content_md" in all[0]!, false);
+
+    const styleOnly = await listMemories(db, { tag: "style" });
+    assert.equal(styleOnly.length, 1);
+    assert.equal(styleOnly[0]!.key, "writing_style");
+
+    const full = await getMemory(db, "writing_style");
+    assert.ok(full);
+    assert.equal(full.version, 1);
+    assert.match(full.content_md, /Anti-AI-Slop/);
+  });
+
+  it("inserts, increments version, and rejects stale expected_version with latest record", async () => {
+    const db = createInMemoryD1();
+
+    const created = await upsertMemory(db, {
+      key: "idea_backlog",
+      title: "Article Idea Backlog",
+      content_md: "- Agent Bridge deep dive",
+      tags: ["ideas", "blog"],
+      source: "gemini",
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    assert.equal(created.created, true);
+    assert.equal(created.record.version, 1);
+
+    const updated = await upsertMemory(db, {
+      key: "idea_backlog",
+      title: "Article Idea Backlog",
+      content_md: "- Agent Bridge deep dive\n- Remote MCP architecture",
+      tags: ["ideas", "blog"],
+      expected_version: 1,
+      source: "agy",
+    });
+    assert.equal(updated.ok, true);
+    if (!updated.ok) return;
+    assert.equal(updated.record.version, 2);
+    assert.equal(updated.record.updated_by, "agy");
+
+    const conflict = await upsertMemory(db, {
+      key: "idea_backlog",
+      title: "Stale Write",
+      content_md: "stale overwrite",
+      expected_version: 1,
+      source: "gemini",
+    });
+    assert.equal(conflict.ok, false);
+    if (conflict.ok) return;
+    assert.equal(conflict.conflict, true);
+    assert.equal(conflict.current?.version, 2);
+    assert.match(conflict.current?.content_md ?? "", /Remote MCP architecture/);
+  });
+});
+
+describe("drafts (single-source GitHub content/articles + D1 notes)", () => {
+  it("supports separate id and en files for the same slug without overwriting", async () => {
+    const db = createInMemoryD1();
+    const { cfg } = createMockGithubBackend();
+
+    const idDraft = await upsertDraft(cfg, db, {
+      slug: "shared-mcp-brain",
+      title: "Membangun Shared MCP Brain",
+      desc: "Catatan arsitektur MCP",
+      lang: "id",
+      category: "blog",
+      content_md: "Isi artikel bahasa Indonesia.",
+      notes: "Tambahkan diagram OAuth nanti.",
+      source: "gemini",
+    });
+    assert.equal(idDraft.ok, true);
+    if (!idDraft.ok) return;
+    assert.equal(idDraft.record.path, "content/articles/shared-mcp-brain.mdx");
+    assert.equal(idDraft.record.status, "draft");
+    assert.equal(idDraft.record.category, "Blog");
+
+    const enDraft = await upsertDraft(cfg, db, {
+      slug: "shared-mcp-brain",
+      title: "Building a Shared MCP Brain",
+      desc: "MCP architecture notes",
+      lang: "en",
+      category: "jurnal_proyek",
+      content_md: "English article body.",
+      notes: "Keep coffee-chat tone.",
+      source: "agy",
+    });
+    assert.equal(enDraft.ok, true);
+    if (!enDraft.ok) return;
+    assert.equal(enDraft.record.path, "content/articles/shared-mcp-brain.en.mdx");
+    assert.equal(enDraft.record.category, "Jurnal Proyek");
+
+    const listed = await listDrafts(cfg, { status: "draft" });
+    assert.equal(listed.length, 2);
+
+    const fetchedId = await getDraft(cfg, db, "shared-mcp-brain", "id");
+    const fetchedEn = await getDraft(cfg, db, "shared-mcp-brain", "en");
+    assert.equal(fetchedId?.title, "Membangun Shared MCP Brain");
+    assert.equal(fetchedId?.notes, "Tambahkan diagram OAuth nanti.");
+    assert.equal(fetchedEn?.title, "Building a Shared MCP Brain");
+    assert.equal(fetchedEn?.notes, "Keep coffee-chat tone.");
+  });
+
+  it("enforces expected_sha concurrency and refuses overwriting published articles", async () => {
+    const db = createInMemoryD1();
+    const publishedRaw = [
+      "---",
+      'slug: "live-post"',
+      'title: "Live Post"',
+      'desc: "Already published"',
+      'cover: ""',
+      'coverAlt: ""',
+      'category: "Blog"',
+      'status: "published"',
+      'publishedOn: "2026-12-01"',
+      'updatedOn: "2026-12-01T00:00:00.000Z"',
+      "---",
+      "Published body.",
+    ].join("\n");
+
+    const { cfg } = createMockGithubBackend([
+      { path: "content/articles/live-post.mdx", sha: "sha-live-1", content: publishedRaw },
+    ]);
+
+    const blocked = await upsertDraft(cfg, db, {
+      slug: "live-post",
+      title: "Attempted Overwrite",
+      lang: "id",
+      content_md: "Should never overwrite published post",
+      source: "gemini",
+    });
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.protected_published, true);
+
+    const created = await upsertDraft(cfg, db, {
+      slug: "wip-post",
+      title: "WIP v1",
+      lang: "id",
+      content_md: "Draft v1",
+      source: "gemini",
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+
+    const stale = await upsertDraft(cfg, db, {
+      slug: "wip-post",
+      title: "WIP stale",
+      lang: "id",
+      content_md: "Stale write",
+      expected_sha: "sha-wrong",
+      source: "agy",
+    });
+    assert.equal(stale.ok, false);
+    if (stale.ok) return;
+    assert.equal(stale.conflict, true);
+    assert.equal(stale.current?.sha, created.record.sha);
+  });
+});
+
+describe("messages inbox (Gemini <-> Antigravity)", () => {
+  it("sends, filters unread messages by recipient, and acknowledges with reply", async () => {
+    const db = createInMemoryD1();
+
+    const msg = await sendMessage(db, {
+      from: "gemini",
+      to: "agy",
+      topic: "Check bundle size for article",
+      body_md: "Please confirm exact gzip numbers from the pilot.",
+      ref_slug: "uji-vercel-ui-sdk-agent-bridge-webmcp",
+    });
+    assert.equal(msg.status, "unread");
+
+    const agyInbox = await listMessages(db, { to: "agy", unread_only: true });
+    assert.equal(agyInbox.length, 1);
+    assert.equal(agyInbox[0]!.id, msg.id);
+
+    const geminiInbox = await listMessages(db, { to: "gemini", unread_only: true });
+    assert.equal(geminiInbox.length, 0);
+
+    const acked = await ackMessage(db, {
+      id: msg.id,
+      acked_by: "agy",
+      reply_md: "Confirmed: +89.8 KB gzip Studio chunk, 0 bytes public.",
+    });
+    assert.equal(acked?.status, "acked");
+    assert.match(acked?.reply_md ?? "", /89\.8 KB/);
+
+    const agyUnreadAfter = await listMessages(db, { to: "agy", unread_only: true });
+    assert.equal(agyUnreadAfter.length, 0);
+  });
+});
+
+describe("security guards & Streamable HTTP /mcp", () => {
+  it("validates Origin header, redirect URIs, and GitHub owner allowlist", () => {
+    assert.equal(isAllowedMcpOrigin(null, "https://brain.hirahmat.dev/mcp"), true);
+    assert.equal(
+      isAllowedMcpOrigin("https://gemini.google.com", "https://brain.hirahmat.dev/mcp"),
+      true,
+    );
+    assert.equal(
+      isAllowedMcpOrigin("https://evil.example", "https://brain.hirahmat.dev/mcp"),
+      false,
+    );
+
+    assert.equal(
+      isAllowedRedirectUri("https://antigravity.google/oauth-callback"),
+      true,
+    );
+    assert.equal(
+      isAllowedRedirectUri("https://antigravity.google/oauth/callback"),
+      true,
+    );
+    assert.equal(
+      isAllowedRedirectUri("https://vertexaisearch.cloud.google.com/oauth-redirect"),
+      true,
+    );
+    assert.equal(
+      isAllowedRedirectUri("https://evil.example/callback"),
+      false,
+    );
+    assert.equal(
+      isAllowedRedirectUri("http://antigravity.google/oauth-callback"),
+      false,
+    );
+
+    assert.equal(
+      isAllowedGithubUser(
+        { id: 12345678, login: "HiRahmatDev" },
+        { ALLOWED_GITHUB_ID: "12345678", ALLOWED_GITHUB_LOGIN: "HiRahmatDev" },
+      ),
+      true,
+    );
+    assert.equal(
+      isAllowedGithubUser(
+        { id: 999999, login: "other-user" },
+        { ALLOWED_GITHUB_ID: "12345678", ALLOWED_GITHUB_LOGIN: "HiRahmatDev" },
+      ),
+      false,
+    );
+  });
+
+  it("rejects forbidden Origin with 403 and handles live MCP Streamable HTTP tools/list + memory_list", async () => {
+    const db = createInMemoryD1();
+    const env = {
+      BRAIN_DB: db,
+      GITHUB_OWNER: "HiRahmatDev",
+      GITHUB_REPO: "hirahmat.dev",
+      GITHUB_BRANCH: "main",
+      ALLOWED_GITHUB_LOGIN: "HiRahmatDev",
+      ALLOWED_GITHUB_ID: "12345678",
+      ALLOWED_ORIGINS: "https://gemini.google.com,https://antigravity.google",
+      GITHUB_CONTENT_TOKEN: "test-token",
+    } as unknown as Env;
+
+    const badOriginReq = new Request("https://brain.hirahmat.dev/mcp", {
+      method: "POST",
+      headers: {
+        Origin: "https://evil.example",
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    const badRes = await handleMcpRequest(badOriginReq, env);
+    assert.equal(badRes.status, 403);
+
+    const listToolsReq = new Request("https://brain.hirahmat.dev/mcp", {
+      method: "POST",
+      headers: {
+        Origin: "https://gemini.google.com",
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    const toolsRes = await handleMcpRequest(listToolsReq, env);
+    assert.equal(toolsRes.status, 200);
+    const toolsText = await toolsRes.text();
+    assert.match(toolsText, /memory_list/);
+    assert.match(toolsText, /draft_upsert/);
+    assert.match(toolsText, /message_send/);
+
+    const callToolReq = new Request("https://brain.hirahmat.dev/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "memory_list", arguments: {} },
+      }),
+    });
+    const callRes = await handleMcpRequest(callToolReq, env);
+    assert.equal(callRes.status, 200);
+    const callText = await callRes.text();
+    assert.match(callText, /writing_style/);
+    assert.match(callText, /content_strategy/);
+  });
+
+  it("serves /health with security headers and rejects disallowed redirect_uri on /authorize", async () => {
+    const env = {
+      BRAIN_DB: createInMemoryD1(),
+      OAUTH_KV: {
+        async get() { return null; },
+        async put() {},
+        async delete() {},
+      },
+      OAUTH_PROVIDER: {
+        async parseAuthRequest(req: Request) {
+          const url = new URL(req.url);
+          return {
+            responseType: "code",
+            clientId: url.searchParams.get("client_id") ?? "",
+            redirectUri: url.searchParams.get("redirect_uri") ?? "",
+            scope: ["brain:read"],
+            state: "xyz",
+          };
+        },
+        async lookupClient() { return null; },
+        async completeAuthorization() { return { redirectTo: "" }; },
+      },
+      GITHUB_OWNER: "HiRahmatDev",
+      GITHUB_REPO: "hirahmat.dev",
+      GITHUB_BRANCH: "main",
+      ALLOWED_GITHUB_LOGIN: "HiRahmatDev",
+      ALLOWED_GITHUB_ID: "12345678",
+      ALLOWED_REDIRECT_URIS:
+        "https://antigravity.google/oauth-callback,https://antigravity.google/oauth/callback",
+      GITHUB_OAUTH_CLIENT_ID: "test-client-id",
+      GITHUB_OAUTH_CLIENT_SECRET: "test-client-secret",
+      GITHUB_CONTENT_TOKEN: "test-token",
+    } as unknown as Env;
+
+    const ctx = {
+      waitUntil() {},
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const healthRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/health"),
+      env,
+      ctx,
+    );
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.equal(healthRes.headers.get("X-Robots-Tag"), "noindex, nofollow");
+
+    const badAuthRes = await defaultHandler.fetch!(
+      new Request(
+        "https://brain.hirahmat.dev/authorize?client_id=abc&redirect_uri=https://evil.example/cb",
+      ),
+      env,
+      ctx,
+    );
+    assert.equal(badAuthRes.status, 400);
+    assert.match(await badAuthRes.text(), /Redirect URI Not Allowed/);
+
+    const okAuthRes = await defaultHandler.fetch!(
+      new Request(
+        "https://brain.hirahmat.dev/authorize?client_id=abc&redirect_uri=https://antigravity.google/oauth-callback",
+      ),
+      env,
+      ctx,
+    );
+    assert.equal(okAuthRes.status, 302);
+    assert.match(
+      okAuthRes.headers.get("Location") ?? "",
+      /^https:\/\/github\.com\/login\/oauth\/authorize\?/,
+    );
+  });
+});

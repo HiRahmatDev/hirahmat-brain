@@ -1,0 +1,252 @@
+import {
+  isAllowedGithubUser,
+  isAllowedRedirectUri,
+  withSecurityHeaders,
+} from "./security.ts";
+import type { AuthRequestInfo, Env } from "./types.ts";
+
+const STATE_KV_PREFIX = "gh_oauth_state:";
+const STATE_TTL_SECONDS = 600;
+
+interface StoredOAuthTransaction {
+  oauthReqInfo: AuthRequestInfo;
+  createdAt: number;
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return withSecurityHeaders(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    }),
+    { noStore: true },
+  );
+}
+
+function htmlError(title: string, detail: string, status = 400): Response {
+  const escapedTitle = title.replace(/[<>&"]/g, "");
+  const escapedDetail = detail.replace(/[<>&"]/g, "");
+  const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><title>${escapedTitle}</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#18181b">
+  <h1 style="font-size:20px">${escapedTitle}</h1>
+  <p style="color:#52525b;line-height:1.5">${escapedDetail}</p>
+</body>
+</html>`;
+  return withSecurityHeaders(
+    new Response(html, {
+      status,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+      },
+    }),
+    { noStore: true },
+  );
+}
+
+async function handleAuthorize(request: Request, env: Env): Promise<Response> {
+  if (!env.GITHUB_OAUTH_CLIENT_ID || !env.GITHUB_OAUTH_CLIENT_SECRET) {
+    return htmlError(
+      "OAuth Not Configured",
+      "GITHUB_OAUTH_CLIENT_ID or GITHUB_OAUTH_CLIENT_SECRET is missing.",
+      503,
+    );
+  }
+
+  let oauthReqInfo: AuthRequestInfo;
+  try {
+    oauthReqInfo = await env.OAUTH_PROVIDER.parseAuthRequest(request);
+  } catch (err) {
+    return htmlError(
+      "Invalid OAuth Request",
+      err instanceof Error ? err.message : "Could not parse authorization request.",
+      400,
+    );
+  }
+
+  if (!oauthReqInfo.clientId) {
+    return htmlError("Invalid Client", "Missing client_id.", 400);
+  }
+
+  if (
+    !isAllowedRedirectUri(oauthReqInfo.redirectUri, env.ALLOWED_REDIRECT_URIS)
+  ) {
+    return htmlError(
+      "Redirect URI Not Allowed",
+      "The requested redirect_uri is not on the hirahmat-brain allowlist.",
+      400,
+    );
+  }
+
+  const stateToken = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
+  const tx: StoredOAuthTransaction = {
+    oauthReqInfo,
+    createdAt: Date.now(),
+  };
+
+  await env.OAUTH_KV.put(`${STATE_KV_PREFIX}${stateToken}`, JSON.stringify(tx), {
+    expirationTtl: STATE_TTL_SECONDS,
+  });
+
+  const callbackUrl = new URL("/callback", request.url).toString();
+  const githubAuthUrl = new URL("https://github.com/login/oauth/authorize");
+  githubAuthUrl.searchParams.set("client_id", env.GITHUB_OAUTH_CLIENT_ID);
+  githubAuthUrl.searchParams.set("redirect_uri", callbackUrl);
+  githubAuthUrl.searchParams.set("scope", "read:user");
+  githubAuthUrl.searchParams.set("state", stateToken);
+
+  return withSecurityHeaders(Response.redirect(githubAuthUrl.toString(), 302), {
+    noStore: true,
+  });
+}
+
+async function handleCallback(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code")?.trim();
+  const stateToken = url.searchParams.get("state")?.trim();
+  const oauthError = url.searchParams.get("error")?.trim();
+
+  if (oauthError) {
+    return htmlError("GitHub Authorization Cancelled", oauthError, 400);
+  }
+
+  if (!code || !stateToken) {
+    return htmlError("Invalid Callback", "Missing code or state parameter.", 400);
+  }
+
+  const stateKey = `${STATE_KV_PREFIX}${stateToken}`;
+  const rawTx = await env.OAUTH_KV.get(stateKey);
+  await env.OAUTH_KV.delete(stateKey);
+
+  if (!rawTx) {
+    return htmlError(
+      "Expired Session",
+      "Authorization state expired or already consumed. Please retry connecting.",
+      400,
+    );
+  }
+
+  const tx = JSON.parse(rawTx) as StoredOAuthTransaction;
+  const callbackUrl = new URL("/callback", request.url).toString();
+
+  const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "User-Agent": "hirahmat-brain-mcp",
+    },
+    body: JSON.stringify({
+      client_id: env.GITHUB_OAUTH_CLIENT_ID,
+      client_secret: env.GITHUB_OAUTH_CLIENT_SECRET,
+      code,
+      redirect_uri: callbackUrl,
+    }),
+  });
+
+  if (!tokenRes.ok) {
+    return htmlError(
+      "GitHub Token Exchange Failed",
+      `Upstream status ${tokenRes.status}.`,
+      502,
+    );
+  }
+
+  const tokenJson = (await tokenRes.json()) as {
+    access_token?: string;
+    error?: string;
+    error_description?: string;
+  };
+  if (!tokenJson.access_token) {
+    return htmlError(
+      "GitHub Token Missing",
+      tokenJson.error_description || tokenJson.error || "No access_token returned.",
+      401,
+    );
+  }
+
+  const userRes = await fetch("https://api.github.com/user", {
+    headers: {
+      Authorization: `Bearer ${tokenJson.access_token}`,
+      Accept: "application/vnd.github+json",
+      "User-Agent": "hirahmat-brain-mcp",
+    },
+  });
+
+  if (!userRes.ok) {
+    return htmlError(
+      "GitHub Profile Lookup Failed",
+      `Upstream status ${userRes.status}.`,
+      502,
+    );
+  }
+
+  const ghUser = (await userRes.json()) as {
+    id?: number;
+    login?: string;
+    name?: string;
+  };
+
+  if (!isAllowedGithubUser(ghUser, env)) {
+    return htmlError(
+      "Access Denied",
+      "This private MCP server is restricted to its owner account only.",
+      403,
+    );
+  }
+
+  const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
+    request: tx.oauthReqInfo,
+    userId: String(ghUser.id),
+    metadata: {
+      label: `hirahmat-brain (${ghUser.login})`,
+    },
+    scope:
+      tx.oauthReqInfo.scope.length > 0
+        ? tx.oauthReqInfo.scope
+        : ["brain:read", "brain:write"],
+    props: {
+      login: ghUser.login ?? env.ALLOWED_GITHUB_LOGIN,
+      githubId: String(ghUser.id),
+      name: ghUser.name ?? ghUser.login ?? "Rahmat",
+    },
+  });
+
+  return withSecurityHeaders(Response.redirect(redirectTo, 302), {
+    noStore: true,
+  });
+}
+
+export const defaultHandler: ExportedHandler<Env> = {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/health" && request.method === "GET") {
+      return jsonResponse({
+        ok: true,
+        service: "hirahmat-brain",
+        transport: "streamable-http",
+      });
+    }
+
+    if (url.pathname === "/authorize" && request.method === "GET") {
+      return handleAuthorize(request, env);
+    }
+
+    if (url.pathname === "/callback" && request.method === "GET") {
+      return handleCallback(request, env);
+    }
+
+    if (url.pathname === "/" && request.method === "GET") {
+      return jsonResponse({
+        service: "hirahmat-brain",
+        mcp: new URL("/mcp", request.url).toString(),
+        auth: "OAuth 2.1 + PKCE (GitHub owner allowlist)",
+      });
+    }
+
+    return jsonResponse({ error: "not_found" }, 404);
+  },
+};

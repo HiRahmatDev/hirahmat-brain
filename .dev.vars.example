@@ -1,0 +1,7 @@
+# Local Wrangler secrets (copy to .dev.vars — never commit .dev.vars)
+GITHUB_OAUTH_CLIENT_ID=replace-with-github-oauth-app-client-id
+GITHUB_OAUTH_CLIENT_SECRET=replace-with-github-oauth-app-client-secret
+GITHUB_CONTENT_TOKEN=replace-with-fine-grained-pat-for-hirahmat-dev-contents-rw
+# Optional comma-separated extra redirect URIs or origins:
+# ALLOWED_REDIRECT_URIS=https://antigravity.google/oauth-callback,https://antigravity.google/oauth/callback,https://vertexaisearch.cloud.google.com/oauth-redirect
+# ALLOWED_ORIGINS=https://gemini.google.com,https://antigravity.google
