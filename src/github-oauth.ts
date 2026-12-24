@@ -1,4 +1,5 @@
-import { listMessages } from "./messages.ts";
+import { sendEmailPing } from "./email-ping.ts";
+import { listMessages, sendMessage } from "./messages.ts";
 import {
   constantTimeEqual,
   isAllowedGithubUser,
@@ -221,6 +222,22 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
   });
 }
 
+function hasValidWatcherSecret(request: Request, env: Env): "ok" | "not_configured" | "unauthorized" {
+  const expected = env.WATCHER_SECRET?.trim();
+  if (!expected) {
+    return "not_configured";
+  }
+  const auth = request.headers.get("Authorization")?.trim() ?? "";
+  const prefix = "Bearer ";
+  if (
+    !auth.startsWith(prefix) ||
+    !constantTimeEqual(auth.slice(prefix.length).trim(), expected)
+  ) {
+    return "unauthorized";
+  }
+  return "ok";
+}
+
 export const defaultHandler: ExportedHandler<Env> = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -234,16 +251,11 @@ export const defaultHandler: ExportedHandler<Env> = {
     }
 
     if (url.pathname === "/internal/inbox/unread" && request.method === "GET") {
-      const expected = env.WATCHER_SECRET?.trim();
-      if (!expected) {
+      const authStatus = hasValidWatcherSecret(request, env);
+      if (authStatus === "not_configured") {
         return jsonResponse({ error: "watcher_not_configured" }, 503);
       }
-      const auth = request.headers.get("Authorization")?.trim() ?? "";
-      const prefix = "Bearer ";
-      if (
-        !auth.startsWith(prefix) ||
-        !constantTimeEqual(auth.slice(prefix.length).trim(), expected)
-      ) {
+      if (authStatus === "unauthorized") {
         return jsonResponse({ error: "unauthorized" }, 401);
       }
       const messages = await listMessages(env.BRAIN_DB, {
@@ -255,6 +267,54 @@ export const defaultHandler: ExportedHandler<Env> = {
         ok: true,
         count: messages.length,
         messages,
+      });
+    }
+
+    if (url.pathname === "/internal/inbox/send" && request.method === "POST") {
+      const authStatus = hasValidWatcherSecret(request, env);
+      if (authStatus === "not_configured") {
+        return jsonResponse({ error: "watcher_not_configured" }, 503);
+      }
+      if (authStatus === "unauthorized") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      const body = (await request.json().catch(() => null)) as {
+        from?: unknown;
+        to?: unknown;
+        topic?: unknown;
+        body_md?: unknown;
+        ref_slug?: unknown;
+      } | null;
+      const from = body?.from;
+      const to = body?.to;
+      const topic = typeof body?.topic === "string" ? body.topic.trim() : "";
+      const bodyMd = typeof body?.body_md === "string" ? body.body_md : "";
+      const refSlug =
+        typeof body?.ref_slug === "string" ? body.ref_slug.trim() : undefined;
+
+      if (
+        (from !== "gemini" && from !== "agy" && from !== "manual") ||
+        (to !== "gemini" && to !== "agy" && to !== "all") ||
+        !topic ||
+        topic.length > 160 ||
+        !bodyMd ||
+        bodyMd.length > 50_000
+      ) {
+        return jsonResponse({ error: "invalid_payload" }, 400);
+      }
+
+      const message = await sendMessage(env.BRAIN_DB, {
+        from,
+        to,
+        topic,
+        body_md: bodyMd,
+        ref_slug: refSlug,
+      });
+      const ping = await sendEmailPing(env, message);
+      return jsonResponse({
+        ok: true,
+        message,
+        email_ping: ping.status,
       });
     }
 

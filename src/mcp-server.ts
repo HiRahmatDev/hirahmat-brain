@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 
+import { sendEmailPing } from "./email-ping.ts";
 import {
   getDraft,
   listDrafts,
@@ -42,6 +43,7 @@ export function createBrainMcpServer(
   env: Env,
   _user?: AuthUserProps,
   githubCfg: GithubDraftsConfig = getGithubDraftsConfig(env),
+  fetchImpl?: typeof fetch,
 ): McpServer {
   const server = new McpServer({
     name: "hirahmat-brain",
@@ -170,7 +172,8 @@ export function createBrainMcpServer(
     },
     async (args) => {
       const message = await sendMessage(env.BRAIN_DB, args);
-      return jsonToolResult({ ok: true, message });
+      const ping = await sendEmailPing(env, message, { fetchImpl });
+      return jsonToolResult({ ok: true, message, email_ping: ping.status });
     },
   );
 
@@ -215,6 +218,7 @@ export async function handleMcpRequest(
   request: Request,
   env: Env,
   user?: AuthUserProps,
+  fetchImpl?: typeof fetch,
 ): Promise<Response> {
   const origin = request.headers.get("Origin");
   if (!isAllowedMcpOrigin(origin, request.url, env.ALLOWED_ORIGINS)) {
@@ -233,7 +237,12 @@ export async function handleMcpRequest(
     );
   }
 
-  const server = createBrainMcpServer(env, user);
+  const server = createBrainMcpServer(
+    env,
+    user,
+    getGithubDraftsConfig(env),
+    fetchImpl,
+  );
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

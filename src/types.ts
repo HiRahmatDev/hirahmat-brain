@@ -37,6 +37,11 @@ export interface Env {
   GITHUB_OAUTH_CLIENT_SECRET: string;
   GITHUB_CONTENT_TOKEN: string;
   WATCHER_SECRET?: string;
+  ENABLE_EMAIL_PING?: string;
+  NOTIFY_EMAIL_FROM?: string;
+  NOTIFY_EMAIL_TO?: string;
+  POSTILON_API_KEY?: string;
+  POSTILON_BASE_URL?: string;
 }
 
 export interface AuthRequestInfo {
