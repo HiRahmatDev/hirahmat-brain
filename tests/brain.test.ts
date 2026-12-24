@@ -424,6 +424,20 @@ describe("security guards & Streamable HTTP /mcp", () => {
       true,
     );
     assert.equal(
+      isAllowedRedirectUri(
+        "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-000000000000000000000000",
+      ),
+      true,
+    );
+    assert.equal(
+      isAllowedRedirectUri("https://oauth-redirect.googleusercontent.com/r/other-app"),
+      false,
+    );
+    assert.equal(
+      isAllowedRedirectUri("http://127.0.0.1:43210/oauth/callback"),
+      true,
+    );
+    assert.equal(
       isAllowedRedirectUri("https://evil.example/callback"),
       false,
     );

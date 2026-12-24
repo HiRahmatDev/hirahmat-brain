@@ -16,6 +16,7 @@ const TRUSTED_GOOGLE_REDIRECT_PREFIXES = [
   "https://antigravity.google/oauth/callback",
   "https://gemini.google.com/",
   "https://vertexaisearch.cloud.google.com/",
+  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-",
 ];
 
 export function parseCsvList(raw?: string): string[] {
@@ -89,6 +90,15 @@ export function isAllowedRedirectUri(
     configured.length > 0 ? configured : DEFAULT_ALLOWED_REDIRECT_URIS;
 
   if (allowlist.includes(redirectUri)) {
+    return true;
+  }
+
+  // RFC 8252 Section 7.3: allow local CLI / IDE loopback OAuth callbacks.
+  if (
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
+    parsed.port !== ""
+  ) {
     return true;
   }
 

@@ -15,7 +15,7 @@
     "ALLOWED_GITHUB_LOGIN": "HiRahmatDev",
     "ALLOWED_GITHUB_ID": "12345678",
     "ALLOWED_ORIGINS": "https://gemini.google.com,https://antigravity.google,https://studio.hirahmat.dev",
-    "ALLOWED_REDIRECT_URIS": "https://antigravity.google/oauth-callback,https://antigravity.google/oauth/callback,https://vertexaisearch.cloud.google.com/oauth-redirect,https://gemini.google.com/oauth/callback"
+    "ALLOWED_REDIRECT_URIS": "https://antigravity.google/oauth-callback,https://antigravity.google/oauth/callback,https://vertexaisearch.cloud.google.com/oauth-redirect,https://gemini.google.com/oauth/callback,https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-000000000000000000000000"
   },
   "d1_databases": [
     {
