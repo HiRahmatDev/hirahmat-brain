@@ -1,4 +1,6 @@
+import { listMessages } from "./messages.ts";
 import {
+  constantTimeEqual,
   isAllowedGithubUser,
   isAllowedRedirectUri,
   withSecurityHeaders,
@@ -228,6 +230,31 @@ export const defaultHandler: ExportedHandler<Env> = {
         ok: true,
         service: "hirahmat-brain",
         transport: "streamable-http",
+      });
+    }
+
+    if (url.pathname === "/internal/inbox/unread" && request.method === "GET") {
+      const expected = env.WATCHER_SECRET?.trim();
+      if (!expected) {
+        return jsonResponse({ error: "watcher_not_configured" }, 503);
+      }
+      const auth = request.headers.get("Authorization")?.trim() ?? "";
+      const prefix = "Bearer ";
+      if (
+        !auth.startsWith(prefix) ||
+        !constantTimeEqual(auth.slice(prefix.length).trim(), expected)
+      ) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      const messages = await listMessages(env.BRAIN_DB, {
+        to: "agy",
+        unread_only: true,
+        limit: 20,
+      });
+      return jsonResponse({
+        ok: true,
+        count: messages.length,
+        messages,
       });
     }
 

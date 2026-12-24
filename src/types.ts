@@ -32,9 +32,11 @@ export interface Env {
   ALLOWED_GITHUB_ID: string;
   ALLOWED_ORIGINS?: string;
   ALLOWED_REDIRECT_URIS?: string;
+  PUBLIC_ORIGIN?: string;
   GITHUB_OAUTH_CLIENT_ID: string;
   GITHUB_OAUTH_CLIENT_SECRET: string;
   GITHUB_CONTENT_TOKEN: string;
+  WATCHER_SECRET?: string;
 }
 
 export interface AuthRequestInfo {

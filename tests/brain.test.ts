@@ -18,6 +18,7 @@ import {
   isAllowedGithubUser,
   isAllowedMcpOrigin,
   isAllowedRedirectUri,
+  normalizePublicRequest,
 } from "../src/security.ts";
 import type { Env } from "../src/types.ts";
 
@@ -599,5 +600,80 @@ describe("security guards & Streamable HTTP /mcp", () => {
       okAuthRes.headers.get("Location") ?? "",
       /^https:\/\/github\.com\/login\/oauth\/authorize\?/,
     );
+  });
+
+  it("guards /internal/inbox/unread with WATCHER_SECRET and normalizes PUBLIC_ORIGIN safely", async () => {
+    const db = createInMemoryD1();
+    await sendMessage(db, {
+      from: "gemini",
+      to: "agy",
+      topic: "Watcher test",
+      body_md: "Ping agy",
+    });
+
+    const baseEnv = {
+      BRAIN_DB: db,
+      PUBLIC_ORIGIN: "https://brain.hirahmat.dev",
+      WATCHER_SECRET: "super-secret-watcher-token",
+    } as unknown as Env;
+    const ctx = {
+      waitUntil() {},
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const unauthRes = await defaultHandler.fetch!(
+      new Request("https://hirahmat-brain.workers.dev/internal/inbox/unread"),
+      baseEnv,
+      ctx,
+    );
+    assert.equal(unauthRes.status, 401);
+
+    const wrongRes = await defaultHandler.fetch!(
+      new Request("https://hirahmat-brain.workers.dev/internal/inbox/unread", {
+        headers: { Authorization: "Bearer wrong-token" },
+      }),
+      baseEnv,
+      ctx,
+    );
+    assert.equal(wrongRes.status, 401);
+
+    const okRes = await defaultHandler.fetch!(
+      new Request("https://hirahmat-brain.workers.dev/internal/inbox/unread", {
+        headers: { Authorization: "Bearer super-secret-watcher-token" },
+      }),
+      baseEnv,
+      ctx,
+    );
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as {
+      ok: boolean;
+      count: number;
+      messages: Array<{ topic: string }>;
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.count, 1);
+    assert.equal(body.messages[0]?.topic, "Watcher test");
+
+    const proxied = normalizePublicRequest(
+      new Request("https://hirahmat-brain.workers.dev/mcp?x=1", {
+        method: "POST",
+        headers: {
+          "x-brain-public-origin": "https://brain.hirahmat.dev",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ping: true }),
+      }),
+      baseEnv.PUBLIC_ORIGIN,
+    );
+    assert.equal(proxied.url, "https://brain.hirahmat.dev/mcp?x=1");
+    assert.equal(await proxied.text(), '{"ping":true}');
+
+    const spoofed = normalizePublicRequest(
+      new Request("https://hirahmat-brain.workers.dev/mcp", {
+        headers: { "x-brain-public-origin": "https://evil.example" },
+      }),
+      baseEnv.PUBLIC_ORIGIN,
+    );
+    assert.equal(spoofed.url, "https://hirahmat-brain.workers.dev/mcp");
   });
 });

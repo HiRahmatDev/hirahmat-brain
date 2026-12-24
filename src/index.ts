@@ -2,7 +2,7 @@ import OAuthProvider from "@cloudflare/workers-oauth-provider";
 
 import { defaultHandler } from "./github-oauth.ts";
 import { handleMcpRequest } from "./mcp-server.ts";
-import { isAllowedRedirectUri } from "./security.ts";
+import { isAllowedRedirectUri, normalizePublicRequest } from "./security.ts";
 import type { AuthUserProps, Env } from "./types.ts";
 
 const mcpApiHandler: Required<Pick<ExportedHandler<Env>, "fetch">> = {
@@ -69,7 +69,8 @@ export default {
     env: Env,
     ctx: ExecutionContext,
   ): Promise<Response> {
-    const provider = createOAuthProvider(request, env);
-    return provider.fetch(request, env, ctx);
+    const normalized = normalizePublicRequest(request, env.PUBLIC_ORIGIN);
+    const provider = createOAuthProvider(normalized, env);
+    return provider.fetch(normalized, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

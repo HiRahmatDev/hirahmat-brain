@@ -163,3 +163,35 @@ export function isAllowedGithubUser(
     constantTimeEqual(actualLogin, expectedLogin)
   );
 }
+
+/**
+ * When requests arrive via our Vercel edge proxy (https://brain.hirahmat.dev),
+ * rewrite request.url to the configured PUBLIC_ORIGIN so RFC 9728 metadata,
+ * OAuth issuer/endpoints, and GitHub callback URLs all advertise the clean
+ * custom domain while keeping *.workers.dev functional during cutover.
+ */
+export function normalizePublicRequest(
+  request: Request,
+  configuredOrigin?: string,
+): Request {
+  const origin = configuredOrigin?.trim();
+  if (!origin) return request;
+
+  const forwardedOrigin = request.headers.get("x-brain-public-origin")?.trim();
+  if (!forwardedOrigin || !constantTimeEqual(forwardedOrigin, origin)) {
+    return request;
+  }
+
+  let incoming: URL;
+  let target: URL;
+  try {
+    incoming = new URL(request.url);
+    target = new URL(origin);
+  } catch {
+    return request;
+  }
+
+  if (incoming.origin === target.origin) return request;
+  const rewritten = new URL(incoming.pathname + incoming.search, target);
+  return new Request(rewritten.toString(), request);
+}
