@@ -55,6 +55,7 @@ export function createBrainMcpServer(
     {
       tag: z.string().trim().min(1).max(64).optional(),
     },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     async ({ tag }) => {
       const items = await listMemories(env.BRAIN_DB, { tag });
       return jsonToolResult({ count: items.length, memories: items });
@@ -68,6 +69,7 @@ export function createBrainMcpServer(
     {
       key: z.string().trim().min(1).max(120),
     },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     async ({ key }) => {
       const record = await getMemory(env.BRAIN_DB, key);
       if (!record) {
@@ -106,6 +108,7 @@ export function createBrainMcpServer(
       status: z.enum(["draft", "published", "all"]).optional(),
       lang: LocaleSchema.optional(),
     },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     async ({ status, lang }) => {
       const drafts = await listDrafts(githubCfg, { status, lang });
       return jsonToolResult({ count: drafts.length, drafts });
@@ -120,6 +123,7 @@ export function createBrainMcpServer(
       slug: z.string().trim().min(1).max(160),
       lang: LocaleSchema.default("id"),
     },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     async ({ slug, lang }) => {
       const draft = await getDraft(githubCfg, env.BRAIN_DB, slug, lang);
       if (!draft) {
@@ -179,6 +183,7 @@ export function createBrainMcpServer(
       unread_only: z.boolean().optional(),
       limit: z.number().int().min(1).max(50).optional(),
     },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     async (args) => {
       const messages = await listMessages(env.BRAIN_DB, args);
       return jsonToolResult({ count: messages.length, messages });
