@@ -118,7 +118,7 @@ export async function sendEmailPing(
         subject,
         text,
       }),
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
 
@@ -144,10 +144,25 @@ export async function sendEmailPing(
       return { status: "failed", reason: `missing_id_${response.status}` };
     }
 
+    const errBody = (await response.json().catch(() => null)) as
+      | { code?: unknown; error?: unknown; message?: unknown }
+      | null;
+    const rawDetail =
+      typeof errBody?.message === "string"
+        ? errBody.message
+        : typeof errBody?.error === "string"
+          ? errBody.error
+          : typeof errBody?.code === "string"
+            ? errBody.code
+            : "";
+    const safeDetail = rawDetail.replace(/\s+/g, " ").trim().slice(0, 140);
+    const reason = safeDetail
+      ? `http_${response.status}:${safeDetail}`
+      : `http_${response.status}`;
     console.error(
-      `[hirahmat-brain] email_ping=failed message_id=${message.id} status=${response.status}`,
+      `[hirahmat-brain] email_ping=failed message_id=${message.id} reason=${reason}`,
     );
-    return { status: "failed", reason: `http_${response.status}` };
+    return { status: "failed", reason };
   } catch (error) {
     const reason =
       error instanceof Error &&

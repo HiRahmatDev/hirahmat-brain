@@ -315,6 +315,8 @@ export const defaultHandler: ExportedHandler<Env> = {
         ok: true,
         message,
         email_ping: ping.status,
+        ...(ping.emailId ? { email_id: ping.emailId } : {}),
+        ...(ping.reason ? { email_ping_reason: ping.reason } : {}),
       });
     }
 
