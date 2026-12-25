@@ -1,4 +1,10 @@
 import { sendEmailPing } from "./email-ping.ts";
+import {
+  getMemory,
+  listMemories,
+  MEMORY_KEY_PATTERN,
+  upsertMemory,
+} from "./memories.ts";
 import { listMessages, sendMessage } from "./messages.ts";
 import {
   constantTimeEqual,
@@ -238,6 +244,25 @@ function hasValidWatcherSecret(request: Request, env: Env): "ok" | "not_configur
   return "ok";
 }
 
+function hasValidStudioBrainToken(
+  request: Request,
+  env: Env,
+): "ok" | "not_configured" | "unauthorized" {
+  const expected = env.STUDIO_BRAIN_API_TOKEN?.trim();
+  if (!expected) {
+    return "not_configured";
+  }
+  const auth = request.headers.get("Authorization")?.trim() ?? "";
+  const prefix = "Bearer ";
+  if (
+    !auth.startsWith(prefix) ||
+    !constantTimeEqual(auth.slice(prefix.length).trim(), expected)
+  ) {
+    return "unauthorized";
+  }
+  return "ok";
+}
+
 export const defaultHandler: ExportedHandler<Env> = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -318,6 +343,132 @@ export const defaultHandler: ExportedHandler<Env> = {
         ...(ping.emailId ? { email_id: ping.emailId } : {}),
         ...(ping.reason ? { email_ping_reason: ping.reason } : {}),
       });
+    }
+
+    if (
+      url.pathname === "/internal/memories" &&
+      request.method === "GET"
+    ) {
+      const authStatus = hasValidStudioBrainToken(request, env);
+      if (authStatus === "not_configured") {
+        return jsonResponse({ error: "studio_brain_token_not_configured" }, 503);
+      }
+      if (authStatus === "unauthorized") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      const tag = url.searchParams.get("tag")?.trim() || undefined;
+      const memories = await listMemories(env.BRAIN_DB, { tag });
+      return jsonResponse({
+        ok: true,
+        count: memories.length,
+        memories,
+      });
+    }
+
+    if (url.pathname.startsWith("/internal/memories/")) {
+      const authStatus = hasValidStudioBrainToken(request, env);
+      if (authStatus === "not_configured") {
+        return jsonResponse({ error: "studio_brain_token_not_configured" }, 503);
+      }
+      if (authStatus === "unauthorized") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+
+      const rawKey = url.pathname.slice("/internal/memories/".length);
+      let key = "";
+      try {
+        key = decodeURIComponent(rawKey).trim();
+      } catch {
+        return jsonResponse({ error: "invalid_key" }, 400);
+      }
+      if (!key || rawKey.includes("/") || !MEMORY_KEY_PATTERN.test(key)) {
+        return jsonResponse({ error: "invalid_key" }, 400);
+      }
+
+      if (request.method === "GET") {
+        const memory = await getMemory(env.BRAIN_DB, key);
+        if (!memory) {
+          return jsonResponse({ error: "not_found" }, 404);
+        }
+        return jsonResponse({ ok: true, memory });
+      }
+
+      if (request.method === "PUT") {
+        const body = (await request.json().catch(() => null)) as {
+          title?: unknown;
+          content_md?: unknown;
+          tags?: unknown;
+          expected_version?: unknown;
+        } | null;
+
+        const title = typeof body?.title === "string" ? body.title.trim() : "";
+        const contentMd =
+          typeof body?.content_md === "string" ? body.content_md : null;
+
+        if (!title || title.length > 200 || contentMd === null || contentMd.length > 100_000) {
+          return jsonResponse({ error: "invalid_payload" }, 400);
+        }
+
+        let tags: string[] | undefined;
+        if (body?.tags !== undefined) {
+          if (!Array.isArray(body.tags) || body.tags.length > 20) {
+            return jsonResponse({ error: "invalid_tags" }, 400);
+          }
+          const cleanedTags: string[] = [];
+          for (const rawTag of body.tags) {
+            if (typeof rawTag !== "string") {
+              return jsonResponse({ error: "invalid_tags" }, 400);
+            }
+            const trimmed = rawTag.trim();
+            if (!trimmed || trimmed.length > 48) {
+              return jsonResponse({ error: "invalid_tags" }, 400);
+            }
+            cleanedTags.push(trimmed);
+          }
+          tags = cleanedTags;
+        }
+
+        let expectedVersion: number | undefined;
+        if (body?.expected_version !== undefined) {
+          if (
+            typeof body.expected_version !== "number" ||
+            !Number.isSafeInteger(body.expected_version) ||
+            body.expected_version < 0
+          ) {
+            return jsonResponse({ error: "invalid_expected_version" }, 400);
+          }
+          expectedVersion = body.expected_version;
+        }
+
+        const result = await upsertMemory(env.BRAIN_DB, {
+          key,
+          title,
+          content_md: contentMd,
+          tags,
+          expected_version: expectedVersion,
+          source: "manual",
+        });
+
+        if (!result.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              conflict: true,
+              error: result.message,
+              current: result.current,
+            },
+            409,
+          );
+        }
+
+        return jsonResponse({
+          ok: true,
+          created: result.created,
+          memory: result.record,
+        });
+      }
+
+      return jsonResponse({ error: "method_not_allowed" }, 405);
     }
 
     if (url.pathname === "/authorize" && request.method === "GET") {

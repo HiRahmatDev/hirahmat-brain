@@ -782,4 +782,159 @@ describe("security guards & Streamable HTTP /mcp", () => {
     assert.match(await uncfgRes.text(), /not configured/);
     assert.equal(seenRequests.length, 1);
   });
+
+  it("guards /internal/memories with STUDIO_BRAIN_API_TOKEN and enforces manual optimistic locking", async () => {
+    const db = createInMemoryD1();
+    await upsertMemory(db, {
+      key: "voice_note_test",
+      title: "Voice Note Test",
+      content_md: "# Tone\nCalm and direct.",
+      tags: ["editorial", "voice-unique"],
+      source: "gemini",
+    });
+
+    const ctx = {
+      waitUntil() {},
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    // 503 when STUDIO_BRAIN_API_TOKEN is missing
+    const uncfgRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories"),
+      { BRAIN_DB: db } as unknown as Env,
+      ctx,
+    );
+    assert.equal(uncfgRes.status, 503);
+
+    const env = {
+      BRAIN_DB: db,
+      STUDIO_BRAIN_API_TOKEN: "studio_brain_bridge_token_abcdef",
+    } as unknown as Env;
+
+    // 401 when missing or wrong bearer token
+    const noAuthRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories"),
+      env,
+      ctx,
+    );
+    assert.equal(noAuthRes.status, 401);
+
+    const badAuthRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories/voice_note_test", {
+        headers: { Authorization: "Bearer wrong" },
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(badAuthRes.status, 401);
+
+    const authHeaders = {
+      Authorization: "Bearer studio_brain_bridge_token_abcdef",
+    };
+
+    // GET /internal/memories list + tag filter
+    const listRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories?tag=voice-unique", {
+        headers: authHeaders,
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as {
+      ok: boolean;
+      count: number;
+      memories: Array<{ key: string; version: number; updated_by: string }>;
+    };
+    assert.equal(listJson.ok, true);
+    assert.equal(listJson.count, 1);
+    assert.equal(listJson.memories[0]?.key, "voice_note_test");
+    assert.equal(listJson.memories[0]?.version, 1);
+
+    // Invalid key -> 400; missing key -> 404
+    const invalidKeyRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories/BAD_KEY!", {
+        headers: authHeaders,
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(invalidKeyRes.status, 400);
+
+    const missingRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories/does_not_exist", {
+        headers: authHeaders,
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(missingRes.status, 404);
+
+    // GET /internal/memories/voice_note_test -> 200 with content_md
+    const getRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories/voice_note_test", {
+        headers: authHeaders,
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(getRes.status, 200);
+    const getJson = (await getRes.json()) as {
+      ok: boolean;
+      memory: { key: string; content_md: string; version: number };
+    };
+    assert.equal(getJson.memory.content_md, "# Tone\nCalm and direct.");
+
+    // PUT with stale expected_version -> 409 conflict
+    const conflictRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories/voice_note_test", {
+        method: "PUT",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Voice Note Test",
+          content_md: "Stale edit",
+          tags: ["editorial"],
+          expected_version: 99,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(conflictRes.status, 409);
+    const conflictJson = (await conflictRes.json()) as {
+      ok: boolean;
+      conflict: boolean;
+      current: { version: number };
+    };
+    assert.equal(conflictJson.ok, false);
+    assert.equal(conflictJson.conflict, true);
+    assert.equal(conflictJson.current.version, 1);
+
+    // PUT with matching expected_version -> 200, version=2, updated_by="manual"
+    const updateRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/memories/voice_note_test", {
+        method: "PUT",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Voice Note Test (Updated)",
+          content_md: "# Tone\nCalm, direct, grounded.",
+          tags: ["editorial", "voice-unique"],
+          expected_version: 1,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(updateRes.status, 200);
+    const updateJson = (await updateRes.json()) as {
+      ok: boolean;
+      created: boolean;
+      memory: { title: string; version: number; updated_by: string };
+    };
+    assert.equal(updateJson.ok, true);
+    assert.equal(updateJson.created, false);
+    assert.equal(updateJson.memory.version, 2);
+    assert.equal(updateJson.memory.updated_by, "manual");
+    assert.equal(updateJson.memory.title, "Voice Note Test (Updated)");
+  });
 });
