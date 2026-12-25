@@ -1,4 +1,5 @@
 import { sendEmailPing } from "./email-ping.ts";
+import { handleMcpRequest } from "./mcp-server.ts";
 import {
   getMemory,
   listMemories,
@@ -469,6 +470,21 @@ export const defaultHandler: ExportedHandler<Env> = {
       }
 
       return jsonResponse({ error: "method_not_allowed" }, 405);
+    }
+
+    if (url.pathname === "/internal/mcp" && request.method === "POST") {
+      const authStatus = hasValidWatcherSecret(request, env);
+      if (authStatus === "not_configured") {
+        return jsonResponse({ error: "watcher_not_configured" }, 503);
+      }
+      if (authStatus === "unauthorized") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      return handleMcpRequest(request, env, {
+        login: env.ALLOWED_GITHUB_LOGIN,
+        githubId: env.ALLOWED_GITHUB_ID,
+        name: "Rahmat Hidayatullah (Local MCP)",
+      });
     }
 
     if (url.pathname === "/authorize" && request.method === "GET") {

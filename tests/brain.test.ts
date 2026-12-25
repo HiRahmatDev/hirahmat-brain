@@ -937,4 +937,61 @@ describe("security guards & Streamable HTTP /mcp", () => {
     assert.equal(updateJson.memory.updated_by, "manual");
     assert.equal(updateJson.memory.title, "Voice Note Test (Updated)");
   });
+
+  it("guards POST /internal/mcp with WATCHER_SECRET and serves all 10 MCP tools", async () => {
+    const db = createInMemoryD1();
+    const env = {
+      BRAIN_DB: db,
+      WATCHER_SECRET: "local-mcp-watcher-secret-xyz",
+      ALLOWED_GITHUB_LOGIN: "HiRahmatDev",
+      ALLOWED_GITHUB_ID: "12345678",
+    } as unknown as Env;
+    const ctx = {
+      waitUntil() {},
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const mcpPayload = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {},
+    });
+
+    const unauthRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: mcpPayload,
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(unauthRes.status, 401);
+
+    const okRes = await defaultHandler.fetch!(
+      new Request("https://brain.hirahmat.dev/internal/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer local-mcp-watcher-secret-xyz",
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: mcpPayload,
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as {
+      result?: { tools?: Array<{ name: string }> };
+    };
+    const names = (body.result?.tools ?? []).map((t) => t.name);
+    assert.equal(names.length, 10);
+    assert.ok(names.includes("memory_get"));
+    assert.ok(names.includes("analytics_summary"));
+  });
 });
