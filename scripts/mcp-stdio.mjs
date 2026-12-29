@@ -5,16 +5,19 @@
  * Worker `/internal/mcp` endpoint using the local 0600 watcher token.
  */
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import readline from "node:readline";
 
 const TOKEN_FILE =
   process.env.HIRAHMAT_BRAIN_TOKEN_FILE?.trim() ||
-  "~/.nera-r4/hirahmat-brain/watcher-token";
+  path.join(os.homedir(), ".nera-r4", "hirahmat-brain", "watcher-token");
 
+const FALLBACK_URL = process.env.HIRAHMAT_BRAIN_FALLBACK_URL?.trim();
 const ENDPOINTS = [
   process.env.HIRAHMAT_BRAIN_MCP_URL?.trim() ||
     "https://brain.hirahmat.dev/internal/mcp",
-  "https://brain.hirahmat.dev/internal/mcp",
+  ...(FALLBACK_URL ? [FALLBACK_URL] : []),
 ];
 
 function loadToken() {

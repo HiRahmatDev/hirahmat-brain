@@ -4,14 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "dev": "wrangler dev -c wrangler.local.jsonc",
+    "deploy": "wrangler deploy -c wrangler.local.jsonc",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "db:migrate:local": "wrangler d1 migrations apply hirahmat-brain --local",
-    "db:seed:local": "wrangler d1 execute hirahmat-brain --local --file=./seed.sql",
-    "db:migrate:remote": "wrangler d1 migrations apply hirahmat-brain --remote",
-    "db:seed:remote": "wrangler d1 execute hirahmat-brain --remote --file=./seed.sql"
+    "db:migrate:local": "wrangler d1 migrations apply hirahmat-brain --local -c wrangler.local.jsonc",
+    "db:seed:local": "wrangler d1 execute hirahmat-brain --local --file=./seed.sql -c wrangler.local.jsonc",
+    "db:migrate:remote": "wrangler d1 migrations apply hirahmat-brain --remote -c wrangler.local.jsonc",
+    "db:seed:remote": "wrangler d1 execute hirahmat-brain --remote --file=./seed.sql -c wrangler.local.jsonc"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.5.0",

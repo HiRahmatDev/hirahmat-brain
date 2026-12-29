@@ -1,7 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "hirahmat-brain",
-  "account_id": "YOUR_CLOUDFLARE_ACCOUNT_ID",
+  // Copy this file to wrangler.local.jsonc (gitignored) and fill in your real IDs.
+  // "account_id": "YOUR_CLOUDFLARE_ACCOUNT_ID",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -13,13 +14,13 @@
     "GITHUB_REPO": "hirahmat.dev",
     "GITHUB_BRANCH": "main",
     "ALLOWED_GITHUB_LOGIN": "HiRahmatDev",
-    "ALLOWED_GITHUB_ID": "12345678",
+    "ALLOWED_GITHUB_ID": "YOUR_GITHUB_USER_ID",
     "PUBLIC_ORIGIN": "https://brain.hirahmat.dev",
     "STUDIO_BASE_URL": "https://studio.hirahmat.dev",
     "ENABLE_EMAIL_PING": "true",
     "NOTIFY_EMAIL_FROM": "brain@hirahmat.dev",
     "ALLOWED_ORIGINS": "https://gemini.google.com,https://antigravity.google,https://studio.hirahmat.dev,https://brain.hirahmat.dev",
-    "ALLOWED_REDIRECT_URIS": "https://antigravity.google/oauth-callback,https://antigravity.google/oauth/callback,https://vertexaisearch.cloud.google.com/oauth-redirect,https://gemini.google.com/oauth/callback,https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-000000000000000000000000"
+    "ALLOWED_REDIRECT_URIS": "https://antigravity.google/oauth-callback,https://antigravity.google/oauth/callback,https://vertexaisearch.cloud.google.com/oauth-redirect,https://gemini.google.com/oauth/callback,https://oauth-redirect.googleusercontent.com/r/YOUR_GEMINI_CUSTOM_MCP_CONNECTOR_ID"
   },
   "d1_databases": [
     {
